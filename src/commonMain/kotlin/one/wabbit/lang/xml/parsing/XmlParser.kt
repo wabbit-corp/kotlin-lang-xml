@@ -52,6 +52,40 @@ internal fun <Span : TextSpan> parseXmlDocument(
 ): XmlDocument<Span> {
     val stack = mutableListOf<StackElement<Span>>()
     stack.add(StackElement(null))
+    val openIndicesByName = HashMap<String, MutableList<Int>>()
+
+    fun pushElement(openToken: XmlToken.OpeningTag<Span>) {
+        val index = stack.size
+        stack.add(StackElement(openToken))
+        openIndicesByName.getOrPut(openToken.name.value) { mutableListOf() }.add(index)
+    }
+
+    fun popElement(): StackElement<Span> {
+        val element = stack.removeAt(stack.lastIndex)
+        val openName = element.openToken?.name?.value
+        if (openName != null) {
+            val indices = openIndicesByName[openName]
+            if (indices != null) {
+                indices.removeAt(indices.lastIndex)
+                if (indices.isEmpty()) {
+                    openIndicesByName.remove(openName)
+                }
+            }
+        }
+        return element
+    }
+
+    fun unwindUnclosedAbove(targetIndex: Int) {
+        val target = stack[targetIndex]
+        for (i in (targetIndex + 1) until stack.size) {
+            val unclosed = stack[i]
+            target.add(XmlElement.UnclosedTag(unclosed.openToken!!), spanLike)
+            target.addAll(unclosed.children, spanLike)
+        }
+        while (stack.size - 1 > targetIndex) {
+            popElement()
+        }
+    }
 
     while (true) {
         val token = scanner.current
@@ -82,7 +116,7 @@ internal fun <Span : TextSpan> parseXmlDocument(
                     stack.last().add(XmlElement.Tag(token, null, emptyList()), spanLike)
                     scanner.advance()
                 } else {
-                    stack.add(StackElement(token))
+                    pushElement(token)
                     scanner.advance()
                 }
             }
@@ -102,7 +136,7 @@ internal fun <Span : TextSpan> parseXmlDocument(
                 // Case #2: A tag is properly closed.
                 // <a> ... </a>
                 if (lastTag.openToken.name.value == token.name.value) {
-                    stack.removeAt(stack.lastIndex)
+                    popElement()
                     stack
                         .last()
                         .add(
@@ -120,7 +154,7 @@ internal fun <Span : TextSpan> parseXmlDocument(
                 // <root> ... <a> ... <b> </a>
 
                 // Find the last tag with the same name.
-                val index = stack.indexOfLast { it.openToken?.name?.value == closeToken.name.value }
+                val index = openIndicesByName[closeToken.name.value]?.lastOrNull() ?: -1
 
                 // If there is no such tag, just close the last tag.
                 if (index == -1) {
@@ -128,16 +162,10 @@ internal fun <Span : TextSpan> parseXmlDocument(
                     scanner.advance()
                 } else {
                     // Close all tags above the last one.
-                    while (stack.size - 1 > index) {
-                        val tag = stack.last()
-                        stack.removeLast()
-                        stack.last().add(XmlElement.UnclosedTag(tag.openToken!!), spanLike)
-                        stack.last().addAll(tag.children, spanLike)
-                    }
+                    unwindUnclosedAbove(index)
 
                     // Close the last tag.
-                    val tag = stack.last()
-                    stack.removeLast()
+                    val tag = popElement()
                     stack
                         .last()
                         .add(XmlElement.Tag(tag.openToken!!, closeToken, tag.children), spanLike)
@@ -146,11 +174,8 @@ internal fun <Span : TextSpan> parseXmlDocument(
             }
 
             is XmlToken.EOF<Span> -> {
-                while (stack.size > 1) {
-                    val lastTag = stack.last()
-                    stack.removeAt(stack.lastIndex)
-                    stack.last().add(XmlElement.UnclosedTag(lastTag.openToken!!), spanLike)
-                    stack.last().addAll(lastTag.children, spanLike)
+                if (stack.size > 1) {
+                    unwindUnclosedAbove(0)
                 }
                 return XmlDocument(stack[0].children)
             }

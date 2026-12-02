@@ -12,7 +12,7 @@ sealed class XmlAttrValue {
     fun decodeString(): kotlin.String =
         when (this) {
             is XmlAttrValue.String ->
-                value.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+                decodeXmlText(value, normalizeAttributeWhitespace = true).text
             is XmlAttrValue.Integer -> "$value"
             is XmlAttrValue.Real -> "$value"
             is XmlAttrValue.Boolean -> "$value"
@@ -107,26 +107,7 @@ sealed class XmlToken<out Span> {
         }
 
         val defaultResolvedEntity: String
-            get() {
-                when {
-                    name.value == "amp" -> return "&"
-                    name.value == "lt" -> return "<"
-                    name.value == "gt" -> return ">"
-                    name.value == "apos" -> return "'"
-                    name.value == "quot" -> return "\""
-                    name.value.startsWith("#") -> {
-                        val id = name.value.substring(1)
-                        if (id.startsWith("x")) {
-                            val value = id.substring(1).toInt(16)
-                            return value.toChar().toString()
-                        } else {
-                            val value = id.toInt()
-                            return value.toChar().toString()
-                        }
-                    }
-                    else -> return "&$name;"
-                }
-            }
+            get() = decodeXmlEntity(name.value) ?: "&${name.value};"
     }
 
     @Serializable

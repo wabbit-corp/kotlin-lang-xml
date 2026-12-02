@@ -380,17 +380,12 @@ private fun <Span : TextSpan> CharInput<Span>.scanCDATA(
         when (current) {
             CharInput.EOB -> return scanText(tokenStart)
             ']' -> {
-                advance()
-                if (current == ']') {
+                if (ensure(3) && peek(1) == ']' && peek(2) == '>') {
                     advance()
-                    if (current == '>') {
-                        advance()
-                        val span = capture(tokenStart)
-                        return XmlToken.CDATA(Spanned(span, sb.toString()))
-                    } else {
-                        sb.append(']')
-                        advance()
-                    }
+                    advance()
+                    advance()
+                    val span = capture(tokenStart)
+                    return XmlToken.CDATA(Spanned(span, sb.toString()))
                 } else {
                     sb.append(']')
                     advance()
@@ -598,19 +593,6 @@ private fun <Span> CharInput<Span>.readQuotedAttrValue(
             char == quote -> {
                 advance()
                 return Spanned(capture(start), buffer.toString())
-            }
-
-            char == '\\' -> {
-                advance()
-                val escaped = current
-                when (escaped) {
-                    CharInput.EOB -> return null
-                    'n' -> buffer.append('\n')
-                    'r' -> buffer.append('\r')
-                    't' -> buffer.append('\t')
-                    else -> buffer.append(escaped)
-                }
-                advance()
             }
 
             else -> {

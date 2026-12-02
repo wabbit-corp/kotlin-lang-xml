@@ -114,4 +114,13 @@ class XmlParserSpec {
         val b = a2.children[1] as XmlElement.UnclosedTag
         assertTrue(b.token.name.value == "b")
     }
+
+    @Test
+    fun `unmatched closing tags stay linear with deep open stack`() {
+        val depth = 20_000
+        val xml = "<x>".repeat(depth) + "</z>".repeat(depth)
+        val result =
+            parseXmlDocument(XmlScanner(CharInput.withTextOnlySpans(xml)), TextOnlySpan.spanLike)
+        assertTrue(result.children.size == depth * 2)
+    }
 }

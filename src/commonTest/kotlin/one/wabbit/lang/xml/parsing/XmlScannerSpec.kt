@@ -507,6 +507,61 @@ Otherwise, multiply by 1.21)]]>
     }
 
     @Test
+    fun `CDATA preserves embedded closing brackets`() {
+        run {
+            val tokens = scanAll("<![CDATA[A]B]]>")
+            assertEquals(1, tokens.size)
+            val cdata = tokens[0] as XmlToken.CDATA
+            assertEquals("A]B", cdata.text.value)
+        }
+
+        run {
+            val tokens = scanAll("<x><![CDATA[A]]]></x>")
+            assertEquals(3, tokens.size)
+            val cdata = tokens[1] as XmlToken.CDATA
+            assertEquals("A]", cdata.text.value)
+            val close = tokens[2] as XmlToken.ClosingTag
+            assertEquals("x", close.name.value)
+        }
+
+        run {
+            val tokens = scanAll("<![CDATA[A]]B]]>")
+            assertEquals(1, tokens.size)
+            val cdata = tokens[0] as XmlToken.CDATA
+            assertEquals("A]]B", cdata.text.value)
+        }
+    }
+
+    @Test
+    fun `quoted XML attribute values preserve literal backslashes`() {
+        val tokens = scanAll("""<item path="C:\new\test" single='a\tb\r\n\'/>""")
+        assertEquals(1, tokens.size)
+        val tag = tokens[0] as XmlToken.OpeningTag
+        assertEquals(2, tag.attrs.size)
+        assertEquals(XmlAttrValue.String("""C:\new\test"""), tag.attrs[0].value.value)
+        assertEquals(XmlAttrValue.String("""a\tb\r\n\"""), tag.attrs[1].value.value)
+    }
+
+    @Test
+    fun `numeric and unknown entity resolution handles supplementary code points and invalid values`() {
+        val tokens =
+            scanAll("&#x1F600;&#128512;&#000065;&#99999999999999;&#xD800;&#0;&foo;")
+                .map { (it as XmlToken.EntityRef).defaultResolvedEntity }
+        assertEquals(
+            listOf(
+                "\uD83D\uDE00",
+                "\uD83D\uDE00",
+                "A",
+                "&#99999999999999;",
+                "&#xD800;",
+                "&#0;",
+                "&foo;",
+            ),
+            tokens,
+        )
+    }
+
+    @Test
     fun `test parser`() {
         val input =
             CharInput.withTextAndPosSpans(
