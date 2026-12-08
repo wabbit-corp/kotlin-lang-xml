@@ -20,7 +20,7 @@ data class SpannedWithSpaces<out Span, out Value>(
     val spaces: Span,
 )
 
-internal fun Char.isWhitespace(): Boolean =
+internal fun Char.isXmlWhitespace(): Boolean =
     this == ' ' || this == '\t' || this == '\r' || this == '\n'
 
 internal fun Char.isHexDigit(): Boolean = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
@@ -163,7 +163,7 @@ internal fun <Span : TextSpan> CharInput<Span>.readReal(
         val char = current
         // println("readReal: ${input}")
         when {
-            char == CharInput.EOB || char == '>' || char.isWhitespace() || char == '/' -> {
+            char == CharInput.EOB || char == '>' || char.isXmlWhitespace() || char == '/' -> {
                 val span = capture(startMark)
                 return Spanned(span, span.raw)
             }
@@ -217,7 +217,7 @@ internal fun <Span> CharInput<Span>.readSpaces(): Span {
         val char = current
         when {
             char == CharInput.EOB -> return capture(start)
-            char.isWhitespace() -> advance()
+            char.isXmlWhitespace() -> advance()
             else -> return capture(start)
         }
     }
@@ -245,25 +245,50 @@ internal fun <Span> CharInput<Span>.readLiteral(s: String): Spanned<Span, Unit>?
     return Spanned(capture(start), Unit)
 }
 
+private fun <Span> CharInput<Span>.peekCodePoint(): Int {
+    val c0 = current
+    if (c0 == CharInput.EOB) return -1
+    if (c0.isHighSurrogate()) {
+        if (ensure(2)) {
+            val c1 = peek(1)
+            if (c1 != CharInput.EOB && c1.isLowSurrogate()) {
+                return 0x10000 + ((c0.code - 0xD800) shl 10) + (c1.code - 0xDC00)
+            }
+        }
+        return -1
+    }
+    if (c0.isLowSurrogate()) return -1
+    return c0.code
+}
+
+private fun <Span> CharInput<Span>.isAtNameStartChar(): Boolean {
+    val cp = peekCodePoint()
+    return cp >= 0 && cp.isNameStartChar()
+}
+
+private fun <Span> CharInput<Span>.appendCurrentCodePoint(buffer: StringBuilder, cp: Int) {
+    buffer.append(current)
+    advance()
+    if (cp >= 0x10000) {
+        buffer.append(current)
+        advance()
+    }
+}
+
 internal fun <Span> CharInput<Span>.readIdentifier(): Spanned<Span, String>? {
     val start = mark()
     val buffer = StringBuilder()
 
-    // FIXME: incorrect unicode handling
-    if (!current.code.isNameStartChar()) return null
-    buffer.append(current)
-    advance()
+    val firstCp = peekCodePoint()
+    if (firstCp < 0 || !firstCp.isNameStartChar()) return null
+    appendCurrentCodePoint(buffer, firstCp)
 
     while (true) {
-        when {
-            current == CharInput.EOB -> return Spanned(capture(start), buffer.toString())
-
-            current.code.isNameChar() -> {
-                buffer.append(current)
-                advance()
-            }
-
-            else -> return Spanned(capture(start), buffer.toString())
+        val cp = peekCodePoint()
+        if (cp >= 0 && cp.isNameChar()) {
+            appendCurrentCodePoint(buffer, cp)
+        } else {
+            return Spanned(capture(start), buffer.toString())
         }
     }
 }
@@ -294,13 +319,13 @@ private fun <Span : TextSpan> CharInput<Span>.nextToken(): XmlToken<Span> {
                 }
                 char == '?' -> {
                     advance()
-                    if (current.code.isNameStartChar()) {
-                        return scanTag(tokenStart, special = true)
+                    if (isAtNameStartChar()) {
+                        return scanPI(tokenStart)
                     } else {
                         return scanText(tokenStart)
                     }
                 }
-                char.code.isNameStartChar() -> return scanTag(tokenStart, special = false)
+                isAtNameStartChar() -> return scanTag(tokenStart)
                 else -> return scanText(tokenStart)
             }
         }
@@ -425,7 +450,11 @@ private fun <Span : TextSpan> CharInput<Span>.scanComment(
                         advance()
                         val span = capture(tokenStart)
                         return XmlToken.Comment(Spanned(span, sb.toString()))
+                    } else {
+                        sb.append("--")
                     }
+                } else {
+                    sb.append('-')
                 }
             }
 
@@ -458,20 +487,65 @@ private fun <Span : TextSpan> CharInput<Span>.scanEndTag(
     )
 }
 
-// Assumes that the span starts with '<X' or <?X and the current character is 'X' (any start
-// symbol).
-private fun <Span : TextSpan> CharInput<Span>.scanTag(
+// Assumes that the span starts with '<?X' and the current character is 'X' (NameStartChar).
+private fun <Span : TextSpan> CharInput<Span>.scanPI(
     tokenStart: CharInput.Mark,
-    special: Boolean,
 ): XmlToken<Span> {
     val open = capture(tokenStart)
-    if (special) {
-        check(open.raw == "<?")
-    } else {
-        check(open.raw == "<")
+    check(open.raw == "<?")
+    check(isAtNameStartChar())
+
+    val name = readIdentifier() ?: return scanText(tokenStart)
+    val nameTail = readSpaces()
+    val nameWithSpaces = SpannedWithSpaces(name.value, name.span, nameTail)
+
+    if (current == '?' && ensure(2) && peek(1) == '>') {
+        val close = readLiteral("?>") ?: return scanText(tokenStart)
+        return XmlToken.PI(Spanned(open, Unit), nameWithSpaces, emptyList(), close, rawData = null)
     }
 
-    check(current.code.isNameStartChar())
+    val bodyStart = mark()
+    if (isAtNameStartChar()) {
+        val parsedAttrs = readAttributes(stopAtPiClose = true)
+        if (
+            parsedAttrs != null &&
+                current == '?' &&
+                ensure(2) &&
+                peek(1) == '>'
+        ) {
+            val close = readLiteral("?>")
+            if (close != null) {
+                return XmlToken.PI(Spanned(open, Unit), nameWithSpaces, parsedAttrs, close, rawData = null)
+            }
+        }
+        reset(bodyStart)
+    }
+
+    // Freeform XML 1.0 §2.6 PI body: scan verbatim up to '?>' without interpreting markup inside.
+    while (current != CharInput.EOB) {
+        if (current == '?' && ensure(2) && peek(1) == '>') {
+            val dataSpan = capture(bodyStart)
+            val close = readLiteral("?>") ?: return scanText(tokenStart)
+            return XmlToken.PI(
+                open = Spanned(open, Unit),
+                name = nameWithSpaces,
+                attrs = emptyList(),
+                close = close,
+                rawData = Spanned(dataSpan, dataSpan.raw),
+            )
+        }
+        advance()
+    }
+    return scanText(tokenStart)
+}
+
+// Assumes that the span starts with '<X' and the current character is 'X' (NameStartChar).
+private fun <Span : TextSpan> CharInput<Span>.scanTag(
+    tokenStart: CharInput.Mark,
+): XmlToken<Span> {
+    val open = capture(tokenStart)
+    check(open.raw == "<")
+    check(isAtNameStartChar())
 
     val name = readIdentifier() ?: return scanText(tokenStart)
     val nameTail = readSpaces()
@@ -481,16 +555,6 @@ private fun <Span : TextSpan> CharInput<Span>.scanTag(
     while (true) {
         when {
             current == CharInput.EOB -> return scanText(tokenStart)
-
-            current == '?' && special -> {
-                val close = readLiteral("?>") ?: return scanText(tokenStart)
-                return XmlToken.PI(
-                    Spanned(open, Unit),
-                    SpannedWithSpaces(name.value, name.span, nameTail),
-                    attrs,
-                    close,
-                )
-            }
 
             current == '>' -> {
                 val close = readLiteral('>') ?: return scanText(tokenStart)
@@ -512,9 +576,9 @@ private fun <Span : TextSpan> CharInput<Span>.scanTag(
                 )
             }
 
-            current.code.isNameStartChar() -> {
+            isAtNameStartChar() -> {
                 attrs = readAttributes() ?: return scanText(tokenStart)
-                check(!current.isWhitespace() && !current.code.isNameStartChar())
+                check(!current.isXmlWhitespace() && !isAtNameStartChar())
             }
 
             else -> return scanText(tokenStart)
@@ -522,12 +586,14 @@ private fun <Span : TextSpan> CharInput<Span>.scanTag(
     }
 }
 
-private fun <Span : TextSpan> CharInput<Span>.readAttributes(): List<XmlAttr<Span>>? {
-    check(current.code.isNameStartChar())
+private fun <Span : TextSpan> CharInput<Span>.readAttributes(
+    stopAtPiClose: Boolean = false,
+): List<XmlAttr<Span>>? {
+    check(isAtNameStartChar())
     val attrs = mutableListOf<XmlAttr<Span>>()
     while (true) {
-        if (current.code.isNameStartChar()) {
-            val attr = readAttribute() ?: return null
+        if (isAtNameStartChar()) {
+            val attr = readAttribute(stopAtPiClose) ?: return null
             attrs.add(attr)
         } else {
             break
@@ -536,7 +602,9 @@ private fun <Span : TextSpan> CharInput<Span>.readAttributes(): List<XmlAttr<Spa
     return attrs
 }
 
-private fun <Span : TextSpan> CharInput<Span>.readAttribute(): XmlAttr<Span>? {
+private fun <Span : TextSpan> CharInput<Span>.readAttribute(
+    stopAtPiClose: Boolean = false,
+): XmlAttr<Span>? {
     val name = readIdentifier() ?: return null
     val nameTail = readSpaces()
 
@@ -545,24 +613,26 @@ private fun <Span : TextSpan> CharInput<Span>.readAttribute(): XmlAttr<Span>? {
     check(eq.span.raw == "=")
     val eqTail = readSpaces()
 
-    val value = readAttrValue() ?: return null
+    val value = readAttrValue(stopAtPiClose) ?: return null
     val valueTail = readSpaces()
 
     return XmlAttr(name.withSpaces(nameTail), eq.withSpaces(eqTail), value.withSpaces(valueTail))
 }
 
-private fun <Span : TextSpan> CharInput<Span>.readAttrValue(): Spanned<Span, XmlAttrValue>? {
+private fun <Span : TextSpan> CharInput<Span>.readAttrValue(
+    stopAtPiClose: Boolean = false,
+): Spanned<Span, XmlAttrValue>? {
     val start = mark()
     val char = current
     when {
-        char == '"' -> return readQuotedAttrValue(start, '"')?.map { XmlAttrValue.String(it) }
-        char == '\'' -> return readQuotedAttrValue(start, '\'')?.map { XmlAttrValue.String(it) }
+        char == '"' -> return readQuotedAttrValue(start, '"', stopAtPiClose)?.map { XmlAttrValue.String(it) }
+        char == '\'' -> return readQuotedAttrValue(start, '\'', stopAtPiClose)?.map { XmlAttrValue.String(it) }
 
         char == '>' -> return null
         char == '/' -> return null
         char == CharInput.EOB -> return null
 
-        char.code.isNameStartChar() -> {
+        isAtNameStartChar() -> {
             val name = readIdentifier() ?: return null
             if (name.value == "true") {
                 return name.replace(XmlAttrValue.Boolean(true))
@@ -581,6 +651,7 @@ private fun <Span : TextSpan> CharInput<Span>.readAttrValue(): Spanned<Span, Xml
 private fun <Span> CharInput<Span>.readQuotedAttrValue(
     start: CharInput.Mark,
     quote: Char,
+    stopAtPiClose: Boolean = false,
 ): Spanned<Span, String>? {
     check(current == quote)
     advance()
@@ -590,6 +661,7 @@ private fun <Span> CharInput<Span>.readQuotedAttrValue(
         val char = current
         when {
             char == CharInput.EOB -> return null
+            stopAtPiClose && char == '?' && ensure(2) && peek(1) == '>' -> return null
             char == quote -> {
                 advance()
                 return Spanned(capture(start), buffer.toString())

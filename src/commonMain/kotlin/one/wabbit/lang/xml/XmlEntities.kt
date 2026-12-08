@@ -117,24 +117,29 @@ fun decodeXmlText(
                     i = j + 1
                     continue
                 }
-            } else if (nextIndex < len && raw[nextIndex].code.isXmlRefNameStartChar()) {
-                var j = nextIndex + 1
-                while (j < len && raw[j].code.isXmlRefNameChar()) {
-                    j++
-                }
-                if (j < len && raw[j] == ';') {
-                    val refName = raw.substring(nextIndex, j)
-                    val decoded = decodeXmlEntity(refName)
-                    if (decoded != null) {
-                        sb.append(decoded)
-                    } else {
-                        val literal = raw.substring(i, j + 1)
-                        sb.append(literal)
-                        if (unresolved == null) unresolved = mutableListOf()
-                        unresolved.add(literal)
+            } else if (nextIndex < len) {
+                val firstCp = readCodePointAt(raw, nextIndex)
+                if (firstCp.isXmlRefNameStartChar()) {
+                    var j = nextIndex + if (firstCp > 0xFFFF) 2 else 1
+                    while (j < len) {
+                        val cp = readCodePointAt(raw, j)
+                        if (!cp.isXmlRefNameChar()) break
+                        j += if (cp > 0xFFFF) 2 else 1
                     }
-                    i = j + 1
-                    continue
+                    if (j < len && raw[j] == ';') {
+                        val refName = raw.substring(nextIndex, j)
+                        val decoded = decodeXmlEntity(refName)
+                        if (decoded != null) {
+                            sb.append(decoded)
+                        } else {
+                            val literal = raw.substring(i, j + 1)
+                            sb.append(literal)
+                            if (unresolved == null) unresolved = mutableListOf()
+                            unresolved.add(literal)
+                        }
+                        i = j + 1
+                        continue
+                    }
                 }
             }
         }
@@ -147,6 +152,17 @@ fun decodeXmlText(
         text = sb.toString(),
         unresolvedReferences = unresolved ?: emptyList(),
     )
+}
+
+private fun readCodePointAt(s: String, index: Int): Int {
+    val hi = s[index]
+    if (hi.isHighSurrogate() && index + 1 < s.length) {
+        val lo = s[index + 1]
+        if (lo.isLowSurrogate()) {
+            return 0x10000 + (((hi.code - 0xD800) shl 10) or (lo.code - 0xDC00))
+        }
+    }
+    return hi.code
 }
 
 private fun Char.isXmlRefWhitespace(): Boolean =
@@ -169,6 +185,7 @@ private fun Int.isXmlRefNameStartChar(): Boolean =
         this in 0x3001..0xD7FF -> true
         this in 0xF900..0xFDCF -> true
         this in 0xFDF0..0xFFFD -> true
+        this in 0x10000..0xEFFFF -> true
         else -> false
     }
 

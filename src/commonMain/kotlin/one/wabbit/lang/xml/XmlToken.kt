@@ -116,6 +116,7 @@ sealed class XmlToken<out Span> {
         val name: SpannedWithSpaces<Span, String>,
         val attrs: List<XmlAttr<Span>>,
         val close: Spanned<Span, Unit>,
+        val rawData: Spanned<Span, String>? = null,
     ) : XmlToken<Span>() {
         override fun spanIterator(): Iterator<Span> = iterator {
             yield(open.span)
@@ -128,6 +129,9 @@ sealed class XmlToken<out Span> {
                 yield(it.eq.spaces)
                 yield(it.value.span)
                 yield(it.value.spaces)
+            }
+            if (rawData != null) {
+                yield(rawData.span)
             }
             yield(close.span)
         }
@@ -143,6 +147,9 @@ sealed class XmlToken<out Span> {
                 result.append(spanAccess.raw(attr.eq.spaces))
                 result.append(spanAccess.raw(attr.value.span))
                 result.append(spanAccess.raw(attr.value.spaces))
+            }
+            if (rawData != null) {
+                result.append(spanAccess.raw(rawData.span))
             }
             result.append(spanAccess.raw(close.span))
         }
