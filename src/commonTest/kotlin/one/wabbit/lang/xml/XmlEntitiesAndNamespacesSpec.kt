@@ -45,7 +45,7 @@ class XmlEntitiesAndNamespacesSpec {
     }
 
     @Test
-    fun `XmlNamespaceScope resolves default namespaces, prefixed attrs, rebinding, and unbinding`() {
+    fun xmlNamespaceScopeResolvesDefaultNamespacesPrefixedAttrsRebindingAndUnbinding() {
         val xml =
             """
             <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
